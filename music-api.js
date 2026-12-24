@@ -9,6 +9,7 @@
     if (!json || typeof json !== "object" || json.success === false) return false;
     if (path.startsWith("/api/search/")) return Array.isArray(json.data?.results || json.results);
     if (path.startsWith("/api/playlists?")) return Array.isArray(json.data?.songs || json.data?.list || json.songs);
+    if (/^\/api\/artists\/[^/?]+\/songs\?/.test(path)) return Array.isArray(json.data?.songs);
     return true;
   }
 

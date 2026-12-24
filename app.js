@@ -1,5 +1,6 @@
 /* ============ Asharas music player ============ */
 const musicAPI = window.AsharasMusicAPI.createClient();
+const searchEngine = window.AsharasSearch;
 
 const prefersReducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -262,6 +263,7 @@ let errorStreak = 0;
 let shuffleOn = false;
 let repeatMode = "off"; // off | all | one
 let lastQuery = "";
+let searchRequestSeq = 0;
 let dialogSong = null;
 
 /* ---------- Session state ---------- */
@@ -576,6 +578,8 @@ function normalizeSong(song) {
     cover: pickImage(song.image),
     streamUrl: pickHighestQuality(song.downloadUrl),
     duration: Number(song.duration) || 0,
+    playCount: Number(song.playCount) || 0,
+    language: song.language || "",
   };
 }
 
@@ -655,8 +659,8 @@ async function searchSongs(query, limit = 25, ttl = API_TTL) {
   return p;
 }
 
-async function artistProfile(name) {
-  const key = `artist:${name.trim().toLowerCase()}`;
+async function searchArtists(name) {
+  const key = `artists:${name.trim().toLowerCase()}`;
   const cached = apiCacheGet(key);
   if (cached && Date.now() - cached.ts < API_TTL_LONG) return cached.data;
 
@@ -664,21 +668,16 @@ async function artistProfile(name) {
   const request = (async () => {
     await apiSlot();
     try {
-      const url = `/api/search/artists?query=${encodeURIComponent(name)}&limit=5`;
+      const url = `/api/search/artists?query=${encodeURIComponent(name)}&limit=8`;
       const json = await fetchWithRetry(url);
       const results = json.data?.results || json.results || [];
-      const exact = results.find((artist) =>
-        decodeEntities(artist.name || "").localeCompare(name, undefined, { sensitivity: "base" }) === 0
-      );
-      const match = exact || results[0] || null;
-      const profile = match ? {
-        name: decodeEntities(match.name || name),
-        image: pickImage(match.image),
-      } : null;
-      if (profile?.image) apiCacheSet(key, profile);
-      return profile;
-    } catch {
-      return cached?.data || null;
+      const artists = results.map((artist) => ({ id: artist.id, name: decodeEntities(artist.name), image: pickImage(artist.image) }));
+      artists.sort((a, b) => searchEngine.similarity(name, b.name) - searchEngine.similarity(name, a.name));
+      if (artists.length) apiCacheSet(key, artists);
+      return artists;
+    } catch (error) {
+      if (cached) return cached.data;
+      throw error;
     } finally {
       apiRelease();
       apiInflight.delete(key);
@@ -686,6 +685,55 @@ async function artistProfile(name) {
   })();
   apiInflight.set(key, request);
   return request;
+}
+
+async function artistProfile(name, requireId = false) {
+  const key = `artist:${name.trim().toLowerCase()}`;
+  const cached = apiCacheGet(key);
+  if (cached && Date.now() - cached.ts < API_TTL_LONG && (!requireId || cached.data?.id)) return cached.data;
+  try {
+    const artists = await searchArtists(name);
+    const profile = artists.find((artist) => searchEngine.similarity(name, artist.name) >= 0.72) || null;
+    if (profile) apiCacheSet(key, profile);
+    return profile;
+  } catch { return cached?.data || null; }
+}
+
+async function artistSongs(profile) {
+  const key = `artist-songs:${profile.id}`;
+  const cached = apiCacheGet(key);
+  if (cached && Date.now() - cached.ts < API_TTL) return cached.data;
+  if (apiInflight.has(key)) return apiInflight.get(key);
+  const request = (async () => {
+    await apiSlot();
+    try {
+      const json = await fetchWithRetry(`/api/artists/${encodeURIComponent(profile.id)}/songs?sortBy=popularity&sortOrder=desc&page=0`);
+      const songs = (json.data?.songs || []).map(normalizeSong).filter((song) => song.streamUrl);
+      if (songs.length) apiCacheSet(key, songs);
+      return songs;
+    } catch (error) {
+      if (cached) return cached.data;
+      throw error;
+    } finally { apiRelease(); apiInflight.delete(key); }
+  })();
+  apiInflight.set(key, request);
+  return request;
+}
+
+async function findSearchSongs(query, { mode = "song", language = "" } = {}) {
+  const queries = [query];
+  if (language) queries.push(`${language} ${query}`);
+  const responses = await Promise.allSettled(queries.map((text) => searchSongs(text, 50)));
+  if (responses.every((response) => response.status === "rejected")) throw responses[0].reason;
+  let songs = responses.flatMap((response) => response.status === "fulfilled" ? response.value : []);
+  if (mode === "artist" || searchEngine.looksLikeArtist(query, songs)) {
+    const profile = await artistProfile(query, true);
+    if (profile?.id) {
+      try { songs = songs.concat(await artistSongs(profile)); }
+      catch { /* The text search still contains usable artist matches. */ }
+    }
+  }
+  return searchEngine.rankSongs(songs, query, { mode, language }).slice(0, 40);
 }
 
 const langPrefix = () => (el.langSelect.value ? `${el.langSelect.value} ` : "");
@@ -789,6 +837,7 @@ async function runMood(dataQ, label) {
 /* ---------- Views ---------- */
 
 function showView(name) {
+  searchRequestSeq++; // A completed request must not overwrite a newer view.
   el.viewHome.hidden = name !== "home";
   el.viewList.hidden = name !== "list";
   el.viewQueue.hidden = name !== "queue";
@@ -1512,26 +1561,37 @@ async function sharePulse() {
 
 // If the primary query returns nothing (e.g. a language-scoped query the
 // API has no matches for), automatically retry with fallbackQuery.
-async function runSearch(query, title, fallbackQuery) {
+async function runSearch(query, title, fallbackQuery, options = {}) {
   el.listTitle.textContent = title;
   showView("list");
+  const seq = ++searchRequestSeq;
   el.results.innerHTML = '<div class="spinner"></div>';
   try {
-    let songs = await searchSongs(query);
+    const lookup = (text) => options.discovery ? searchSongs(text) : findSearchSongs(text, options);
+    let songs = await lookup(query);
     if (!songs.length && fallbackQuery && fallbackQuery !== query) {
-      songs = await searchSongs(fallbackQuery);
+      songs = await lookup(fallbackQuery);
     }
-    songs = diversifySongs(songs);
+    if (seq !== searchRequestSeq) return [];
+    if (options.discovery) songs = diversifySongs(songs);
     lastQuery = query;
     if (!songs.length) {
       el.results.innerHTML = "";
       renderList([], title);
-      toast("No playable songs found");
+      el.results.querySelector(".empty-note").textContent = "No matching songs in the current catalog. Try adding the artist’s name.";
+      const spotify = document.createElement("a");
+      spotify.className = "pill-btn ghost";
+      spotify.href = `https://open.spotify.com/search/${encodeURIComponent(query)}`;
+      spotify.target = "_blank";
+      spotify.rel = "noopener noreferrer";
+      spotify.textContent = "Search Spotify ↗";
+      el.results.querySelector(".empty-note").append(" ", spotify);
       return songs;
     }
     renderList(songs, title);
     return songs;
   } catch (err) {
+    if (seq !== searchRequestSeq) return [];
     console.error(err);
     el.results.innerHTML = "";
     const note = document.createElement("p");
@@ -1540,7 +1600,7 @@ async function runSearch(query, title, fallbackQuery) {
     const retry = document.createElement("button");
     retry.className = "pill-btn ghost";
     retry.textContent = "↻ Retry";
-    retry.addEventListener("click", () => runSearch(query, title, fallbackQuery));
+    retry.addEventListener("click", () => runSearch(query, title, fallbackQuery, options));
     note.appendChild(retry);
     el.results.appendChild(note);
     return [];
@@ -1901,8 +1961,8 @@ function renderArtistsDirectory() {
     card.setAttribute("aria-label", `Open top songs by ${artist}`);
     card.addEventListener("click", async () => {
       card.classList.add("is-loading");
-      await runSearch(`${artist} top songs`, `${artist} · Top songs`);
-      activateCustomNav(el.sideArtists);
+      await runSearch(artist, `${artist} · Top songs`, undefined, { mode: "artist" });
+      if (!el.viewList.hidden && el.listTitle.textContent === `${artist} · Top songs`) activateCustomNav(el.sideArtists);
     });
     grid.appendChild(card);
     if (portraitObserver) portraitObserver.observe(card);
@@ -1912,7 +1972,7 @@ function renderArtistsDirectory() {
 }
 
 el.sideNew?.addEventListener("click", async () => {
-  await runSearch(`${el.langSelect.value || "global"} new music 2026`, "New");
+  await runSearch(`${el.langSelect.value || "global"} new music 2026`, "New", undefined, { discovery: true });
   activateCustomNav(el.sideNew);
 });
 el.sideRecents?.addEventListener("click", () => {
@@ -1977,13 +2037,6 @@ el.sidebarNowPlaying?.addEventListener("click", openNowPlaying);
 // Search matrix — mode shapes the query. Song/Artist search exactly what was
 // typed (a forced language prefix often returns nothing); the Language pill
 // explicitly scopes the query to the selected language.
-function buildSearchQuery(raw, mode) {
-  const lang = el.langSelect.value;
-  if (mode === "language") return `${lang} ${raw}`.trim();
-  if (mode === "artist") return `${raw} songs`;
-  return raw;
-}
-
 el.form.addEventListener("submit", (e) => {
   e.preventDefault();
   hideReco();
@@ -1993,7 +2046,10 @@ el.form.addEventListener("submit", (e) => {
   activeMoodLabel = null;
   activeSearchQuery = query; // remember it so a language change can re-filter
   const modeLabel = { song: "Songs", artist: "Artist", language: el.langSelect.value || "Language" }[searchMode];
-  runSearch(buildSearchQuery(query, searchMode), `${modeLabel} · "${query}"`);
+  runSearch(query, `${modeLabel} · "${query}"`, undefined, {
+    mode: searchMode,
+    language: searchMode === "language" ? el.langSelect.value : "",
+  });
 });
 
 function updateSearchFilter() {
@@ -2013,20 +2069,27 @@ updateSearchFilter();
 
 // Autocomplete "recommended searches"
 let recoTimer = 0, recoSeq = 0;
-function hideReco() { el.reco.hidden = true; el.input.setAttribute("aria-expanded", "false"); }
+function hideReco() {
+  clearTimeout(recoTimer);
+  recoSeq++;
+  el.reco.hidden = true;
+  el.input.setAttribute("aria-expanded", "false");
+}
 
 async function updateReco() {
   const raw = el.input.value.trim();
   if (raw.length < 2) return hideReco();
   const seq = ++recoSeq;
   try {
-    const songs = await searchSongs(buildSearchQuery(raw, searchMode), 8);
+    const artists = searchMode === "artist" ? await searchArtists(raw) : null;
+    const songs = artists ? artists.map((artist) => ({ ...artist, title: artist.name, artist: artist.name, cover: artist.image }))
+      : searchEngine.rankSongs(await searchSongs(raw, 25), raw, { language: searchMode === "language" ? el.langSelect.value : "" });
     if (seq !== recoSeq) return;
     if (!songs.length) return hideReco();
     el.reco.innerHTML = "";
     const seen = new Set();
     songs.slice(0, 8).forEach((song) => {
-      const key = searchMode === "artist" ? song.artist : song.title;
+      const key = searchMode === "artist" ? song.artist : `${song.title}|${song.artist}`;
       if (seen.has(key)) return;
       seen.add(key);
       const item = document.createElement("button");
@@ -2034,21 +2097,29 @@ async function updateReco() {
       item.className = "reco-item";
       item.innerHTML = `<img src="${song.cover || COVER_FALLBACK}" alt="" loading="lazy" />
         <span class="reco-text"><span class="reco-title"></span><span class="reco-by"></span></span>`;
-      item.querySelector(".reco-title").textContent = key;
+      item.querySelector(".reco-title").textContent = song.title;
       item.querySelector(".reco-by").textContent = searchMode === "artist" ? "Artist" : song.artist;
       item.addEventListener("click", () => {
-        el.input.value = key;
+        el.input.value = song.title;
         hideReco();
-        el.form.requestSubmit();
+        if (searchMode === "artist") el.form.requestSubmit();
+        else {
+          activeMoodQuery = null;
+          activeMoodLabel = null;
+          activeSearchQuery = song.title;
+          lastQuery = song.title;
+          showView("list");
+          renderList([song], `${song.title} · ${song.artist}`);
+        }
       });
       el.reco.appendChild(item);
     });
     el.reco.hidden = false;
     el.input.setAttribute("aria-expanded", "true");
-  } catch { hideReco(); }
+  } catch { if (seq === recoSeq) hideReco(); }
 }
 
-el.input.addEventListener("input", () => { clearTimeout(recoTimer); recoTimer = setTimeout(updateReco, 250); });
+el.input.addEventListener("input", () => { hideReco(); recoTimer = setTimeout(updateReco, 250); });
 el.input.addEventListener("blur", () => setTimeout(hideReco, 150));
 document.addEventListener("click", (e) => { if (!el.searchWrap.contains(e.target)) hideReco(); });
 
@@ -2107,12 +2178,11 @@ el.langSelect.addEventListener("change", () => {
   if (activeMoodQuery) {
     runMood(activeMoodQuery, activeMoodLabel);
   } else if (activeSearchQuery) {
-    // Re-run the last search scoped to the new language; fall back to the raw
-    // query if the language-scoped one has no matches, so it never goes empty.
     runSearch(
-      `${langPrefix()}${activeSearchQuery}`.trim(),
+      activeSearchQuery,
       `${activeSearchQuery} · ${langLabel}`,
-      activeSearchQuery
+      undefined,
+      { mode: searchMode, language: el.langSelect.value }
     );
   }
 });

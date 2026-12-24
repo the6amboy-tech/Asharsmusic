@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { test } from "node:test";
 
 const { createClient } = createRequire(import.meta.url)("../music-api.js");
+const searchEngine = createRequire(import.meta.url)("../search-engine.js");
 const bases = ["https://primary.example", "https://fallback.example"];
 const path = "/api/search/songs?query=test&limit=1";
 const payload = { success: true, data: { results: [] } };
@@ -123,10 +124,10 @@ function appHarness(fetchJSON, { storageFull = false } = {}) {
     removeItem: (key) => { delete data[key]; },
   }, { ownKeys: () => Object.keys(data), getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true }) });
   const context = vm.createContext({
-    musicAPI: { fetchJSON }, localStorage: storage, MOBILE_PERF: false, setTimeout,
+    musicAPI: { fetchJSON }, searchEngine, localStorage: storage, MOBILE_PERF: false, setTimeout,
     document: { createElement: () => ({ set innerHTML(value) { this.value = value; } }) },
   });
-  vm.runInContext(apiCode + "\nglobalThis.api = { searchSongs, artistProfile, searchPlaylistId, playlistSongs };", context);
+  vm.runInContext(apiCode + "\nglobalThis.api = { searchSongs, searchArtists, artistProfile, artistSongs, findSearchSongs, searchPlaylistId, playlistSongs };", context);
   return { api: context.api, data };
 }
 function assertLibraryPreserved(data) {
@@ -163,17 +164,49 @@ test("search outage serves the old cache and preserves the saved library", async
   assertLibraryPreserved(data);
 });
 
+test("artist search resolves real IDs, keeps credited artists, and deduplicates concurrent requests", async () => {
+  const calls = [];
+  const { api, data } = appHarness(async (path) => {
+    calls.push(path);
+    if (path.startsWith("/api/search/artists")) return { data: { results: [{ id: "artist-1", name: "Fixture Artist", image: [] }] } };
+    if (path.startsWith("/api/artists/artist-1/songs")) return { data: { songs: [song, { ...song, id: "wrong", artists: { primary: [{ name: "Unrelated Singer" }] } }] } };
+    return { data: { results: [song] } };
+  });
+  // Devices may have portraits cached before artist IDs were introduced.
+  data["ashc:artist:fixture artist"] = JSON.stringify({ ts: Date.now(), data: { name: "Fixture Artist", image: "old-image" } });
+  const [first, second] = await Promise.all([api.findSearchSongs("Fixture Artist", { mode: "artist" }), api.findSearchSongs("Fixture Artist", { mode: "artist" })]);
+  assert.equal(first.length, 1);
+  assert.equal(second.length, 1);
+  assert.equal(first[0].artist, "Fixture Artist");
+  assert.equal(calls.length, 3);
+  assert.ok(calls.some((path) => path.includes("/api/artists/artist-1/songs")));
+  assert.ok(calls.some((path) => path.includes("limit=50")));
+  assert.ok(!calls.some((path) => path.includes("Artist%20songs")));
+  assertLibraryPreserved(data);
+});
+
+test("language search uses the other query if one request fails and excludes known mismatches", async () => {
+  const { api, data } = appHarness(async (path) => {
+    if (!path.includes("query=telugu%20")) throw new Error("temporary search failure");
+    return { data: { results: [{ ...song, language: "telugu" }, { ...song, id: "other-language", language: "hindi" }] } };
+  });
+  const rows = await api.findSearchSongs("Fixture Song", { mode: "language", language: "telugu" });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].language, "telugu");
+  assertLibraryPreserved(data);
+});
+
 test("service worker activation removes only old app shells and keeps other caches", async () => {
   const worker = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
   const listeners = {};
   const removed = [];
   const context = vm.createContext({
     self: { addEventListener: (name, fn) => { listeners[name] = fn; }, clients: { claim: async () => {} } },
-    caches: { keys: async () => ["asharas-v25", "asharas-v26", "asharas-v27", "user-downloads", "another-app"], delete: async (key) => removed.push(key) },
+    caches: { keys: async () => ["asharas-v25", "asharas-v26", "asharas-v27", "asharas-v28", "user-downloads", "another-app"], delete: async (key) => removed.push(key) },
   });
   vm.runInContext(worker, context);
   let completion;
   listeners.activate({ waitUntil: (promise) => { completion = promise; } });
   await completion;
-  assert.deepEqual(removed, ["asharas-v25", "asharas-v26"]);
+  assert.deepEqual(removed, ["asharas-v25", "asharas-v26", "asharas-v27"]);
 });

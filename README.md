@@ -63,6 +63,7 @@ python3 -m http.server 8000
 | `apple-player.css` | Adaptive midnight-glass desktop/mobile presentation layer |
 | `app.js` | API calls, views, queue/shuffle/repeat, favorites, playlists |
 | `music-api.js` | API endpoint failover, response validation, timeouts, and retries |
+| `search-engine.js` | Unicode-aware title/artist matching, relevance ranking, and recording deduplication |
 | `.github/workflows/deploy-pages.yml` | Auto-deploy to GitHub Pages on push |
 
 ## API availability and safe updates
@@ -81,3 +82,25 @@ should not uninstall it or clear its data. Service worker updates replace only
 versioned Asharas app-shell caches and wait for playback to pause before reload.
 
 Run regression checks with `node --test tests/*.test.mjs`.
+
+## Search accuracy
+
+Interactive search ranks up to 50 catalog candidates by title, artist, and album
+match, with spacing/typo tolerance and popularity as a relevance tie-breaker.
+Unrequested remixes and instrumental versions are demoted. Artist searches
+resolve catalog artist IDs and include their songs; language searches filter
+known language mismatches. Album variety limits apply only to discovery mixes,
+not text searches. Selecting a song suggestion opens that exact recording.
+Late responses cannot overwrite a newer query or library view.
+
+Results remain limited to the current provider's catalog. Some originals are
+not available there; search cannot recover missing catalog entries. Empty
+results offer a link to search Spotify directly. This is an external link,
+not a Spotify API integration or an audio source.
+
+Spotify Web API integration requires the owner's developer app credentials.
+Client secrets must stay on a backend, never in this static site or repository.
+Spotify's public-product access also requires its Business approval; see
+[access tiers](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
+and [authentication setup](https://developer.spotify.com/personal/documentation/web-api/tutorials/getting-started).
+No shared API keys or unofficial Spotify stream endpoints are used.

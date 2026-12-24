@@ -2,7 +2,7 @@ name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: [main, claude/jiosaavn-music-player-nzimz3]
+    branches: [main, claude/jiosaavn-music-player-nzimz3, Asharasmusic/jiosaavn-music-player-nzimz3]
   workflow_dispatch:
 
 permissions:
@@ -23,6 +23,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check app and library preservation
+        run: node --test tests/*.test.mjs
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

@@ -1,8 +1,8 @@
 /* Asharas service worker — offline app shell + safe pass-through.
    Bump CACHE to invalidate old shells on deploy. */
-const CACHE = "asharas-v25";
+const CACHE = "asharas-v27";
 const SHELL = [
-  "./", "./index.html", "./style.css?v=25", "./apple-player.css?v=25", "./listening-stats.js?v=1", "./app.js?v=25", "./motion.js?v=25", "./manifest.webmanifest?v=25",
+  "./", "./index.html", "./style.css?v=27", "./apple-player.css?v=27", "./listening-stats.js?v=1", "./music-api.js?v=1", "./app.js?v=27", "./motion.js?v=27", "./manifest.webmanifest?v=27",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-maskable-512.png",
   "./icons/apple-touch-icon.png", "./og-image.png", "./favicon.ico", "./favicon.svg", "./favicon-48.png", "./favicon-64.png", "./favicon-32.png",
   "./assets/logos/asharas-mark.svg",
@@ -17,7 +17,7 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => /^asharas-v\d+$/.test(k) && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

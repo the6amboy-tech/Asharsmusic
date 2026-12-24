@@ -80,7 +80,7 @@
   }
 
   function rankSongs(songs, query, options = {}) {
-    const ranked = songs.map((song, index) => ({ song, index, score: scoreSong(song, query, options) }))
+    const ranked = songs.map((song, index) => ({ song, index, score: scoreSong(song, query, options) + (options.scoreAdjustment?.(song, index) || 0) }))
       .filter(({ score }) => Number.isFinite(score))
       .sort((a, b) => b.score - a.score || a.index - b.index);
     const ids = new Set(), recordings = new Set();
@@ -100,5 +100,5 @@
       && songs.filter((song) => artistMatch(query, song.artist) >= 0.99).length >= Math.max(1, Math.ceil(songs.length * 0.6));
   }
 
-  return { normalize, similarity, artistMatch, scoreSong, rankSongs, looksLikeArtist };
+  return { normalize, titleKey, similarity, artistMatch, scoreSong, rankSongs, looksLikeArtist };
 });

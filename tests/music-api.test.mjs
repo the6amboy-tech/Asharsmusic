@@ -202,11 +202,11 @@ test("service worker activation removes only old app shells and keeps other cach
   const removed = [];
   const context = vm.createContext({
     self: { addEventListener: (name, fn) => { listeners[name] = fn; }, clients: { claim: async () => {} } },
-    caches: { keys: async () => ["asharas-v25", "asharas-v26", "asharas-v27", "asharas-v28", "user-downloads", "another-app"], delete: async (key) => removed.push(key) },
+    caches: { keys: async () => ["asharas-v27", "asharas-v28", "asharas-v29", "user-downloads", "another-app"], delete: async (key) => removed.push(key) },
   });
   vm.runInContext(worker, context);
   let completion;
   listeners.activate({ waitUntil: (promise) => { completion = promise; } });
   await completion;
-  assert.deepEqual(removed, ["asharas-v25", "asharas-v26", "asharas-v27"]);
+  assert.deepEqual(removed, ["asharas-v27", "asharas-v28"]);
 });

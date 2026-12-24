@@ -64,6 +64,7 @@ python3 -m http.server 8000
 | `app.js` | API calls, views, queue/shuffle/repeat, favorites, playlists |
 | `music-api.js` | API endpoint failover, response validation, timeouts, and retries |
 | `search-engine.js` | Unicode-aware title/artist matching, relevance ranking, and recording deduplication |
+| `catalog-search.js` | Public Apple catalog metadata, request pacing, cache, and recording matching |
 | `.github/workflows/deploy-pages.yml` | Auto-deploy to GitHub Pages on push |
 
 ## API availability and safe updates
@@ -93,14 +94,29 @@ known language mismatches. Album variety limits apply only to discovery mixes,
 not text searches. Selecting a song suggestion opens that exact recording.
 Late responses cannot overwrite a newer query or library view.
 
-Results remain limited to the current provider's catalog. Some originals are
-not available there; search cannot recover missing catalog entries. Empty
-results offer a link to search Spotify directly. This is an external link,
-not a Spotify API integration or an audio source.
+Song and artist searches also query Apple's public iTunes Search API, using the
+India storefront. This search does not require a Spotify/Apple login, API key,
+or Spotify Business approval. Catalog metadata helps find originals missing
+from the player catalog. Matching in-app recordings are ranked using title,
+credited artists, version, and duration. A title-plus-artist query cannot match
+a different artist solely because a compilation album mentions the requested
+artist. Explicit language filters continue to use the player catalog, which
+provides track-language metadata.
 
-Spotify Web API integration requires the owner's developer app credentials.
-Client secrets must stay on a backend, never in this static site or repository.
-Spotify's public-product access also requires its Business approval; see
-[access tiers](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
-and [authentication setup](https://developer.spotify.com/personal/documentation/web-api/tutorials/getting-started).
-No shared API keys or unofficial Spotify stream endpoints are used.
+Catalog-only results are text metadata with official Apple Music links; they
+never enter the player queue, favorites, playlists, listening history or song
+cache. Audio previews and Apple artwork are neither used nor stored. The API
+is a search source, not a source of full-song streams. Existing playable songs
+and their saved IDs remain unchanged.
+
+Catalog calls run only on submitted searches, never on every keystroke or home
+load. They are serialized at least 3.2 seconds apart, cached for 24 hours, and
+limited to 40 disposable disk cache entries. Web Locks coordinate request
+pacing across tabs when available. Rate-limited responses trigger a shared
+cooldown without automatic retries. An outage does not prevent player-catalog
+search from working; cached metadata is retained. Cache cleanup touches only
+`ashc:catalog:v1:` entries, leaving library and settings keys untouched.
+
+See [Apple's Search API documentation](https://performance-partners.apple.com/search-api)
+for availability and rate limits. No Spotify credentials or unofficial Spotify
+stream endpoints are used.

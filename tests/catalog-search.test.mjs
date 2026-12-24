@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-const { createClient, normalizeTrack, sameRecording, rankCatalog, rankPlayable } = createRequire(import.meta.url)("../catalog-search.js");
+const { createClient, normalizeTrack, sameRecording, rankCatalog, rankPlayable, resolvePlayable } = createRequire(import.meta.url)("../catalog-search.js");
 const raw = {
   kind: "song", trackId: 123, trackName: "Fixture Song", artistName: "Fixture Singer", collectionName: "Fixture Album",
   trackTimeMillis: 200000, trackViewUrl: "https://music.apple.com/in/album/fixture/123?i=123",
@@ -28,20 +28,21 @@ function assertData(values) {
   for (const [key, value] of Object.entries(protectedData)) assert.equal(values[key], value, key);
 }
 
-test("catalog entries contain text metadata and store links, with no preview, artwork or player stream", () => {
+test("catalog entries contain text metadata only, without external links or media", () => {
   const track = normalizeTrack(raw);
   assert.equal(track.id, "apple:123");
   assert.equal(track.duration, 200);
-  assert.deepEqual(Object.keys(track).sort(), ["album", "artist", "catalogUrl", "duration", "id", "title"]);
+  assert.deepEqual(Object.keys(track).sort(), ["album", "artist", "duration", "id", "title"]);
   assert.ok(!JSON.stringify(track).includes("preview"));
   assert.ok(!JSON.stringify(track).includes("art.jpg"));
 });
 
-test("invalid results and unsafe outbound links are rejected", () => {
+test("invalid results are rejected and source URLs are discarded", () => {
   assert.equal(normalizeTrack(null), null);
-  for (const change of [{ kind: "music-video" }, { trackId: 0 }, { trackId: "not-a-number" }, { artistName: "" }, { trackViewUrl: "javascript:alert(1)" }, { trackViewUrl: "https://other.example/song" }]) {
+  for (const change of [{ kind: "music-video" }, { trackId: 0 }, { trackId: "not-a-number" }, { artistName: "" }]) {
     assert.equal(normalizeTrack({ ...raw, ...change }), null);
   }
+  assert.equal(normalizeTrack({ ...raw, trackViewUrl: "javascript:alert(1)" }).catalogUrl, undefined);
 });
 
 test("same recording matching requires artist, version and duration agreement", () => {
@@ -78,6 +79,51 @@ test("verified catalog matches promote the matching playable recording without m
   const before = JSON.stringify({ rows, catalog });
   assert.equal(rankPlayable(rows, catalog, "Fixture Song")[0].id, "original");
   assert.equal(JSON.stringify({ rows, catalog }), before);
+});
+
+test("an already available original keeps its existing source ID and stream unchanged", async () => {
+  const original = { id: "existing-player-id", title: "Fixture Song", artist: "Fixture Singer", duration: 200, streamUrl: "https://audio.example/existing.mp3" };
+  let calls = 0;
+  const rows = await resolvePlayable([original], [normalizeTrack(raw)], "Fixture Song", { lookup: async () => { calls++; return []; } });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0], original);
+  assert.equal(calls, 0);
+});
+
+test("a targeted player-catalog lookup recovers only the matching original recording", async () => {
+  const original = { id: "recovered-player-id", title: "Fixture Song", artist: "Fixture Singer", duration: 200, streamUrl: "https://audio.example/existing.mp3" };
+  const cover = { ...original, id: "cover-id", artist: "Cover Singer" };
+  const calls = [];
+  const rows = await resolvePlayable([cover], [normalizeTrack(raw)], "Fixture Song", { lookup: async (query) => { calls.push(query); return [cover, original]; } });
+  assert.deepEqual(calls, ["fixture song Fixture Singer"]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0], original);
+});
+
+test("missing originals remain unavailable instead of returning a cover or a metadata-only song", async () => {
+  const cover = { id: "cover-id", title: "Fixture Song", artist: "Cover Singer", duration: 200, streamUrl: "https://audio.example/cover.mp3" };
+  const metadata = normalizeTrack(raw);
+  const rows = await resolvePlayable([cover, metadata], [metadata], "Fixture Song", { lookup: async () => [cover, metadata] });
+  assert.deepEqual(rows, []);
+  assert.equal(metadata.streamUrl, undefined);
+});
+
+test("artist searches and existing song-share IDs are not restricted to one catalog original", async () => {
+  const original = { id: "original", title: "Fixture Song", artist: "Fixture Singer", duration: 200, streamUrl: "https://audio.example/original.mp3" };
+  const another = { ...original, id: "another", title: "Another Song" };
+  const cover = { ...original, id: "cover", artist: "Cover Singer" };
+  const artistRows = await resolvePlayable([original, another], [normalizeTrack(raw)], "Fixture Singer", { mode: "artist" });
+  assert.equal(artistRows.length, 2);
+  const shared = await resolvePlayable([cover], [normalizeTrack(raw)], "Fixture Song", { songId: "cover" });
+  assert.equal(shared[0].id, "cover");
+});
+
+test("failed or cancelled targeted lookups never invent a playable original", async () => {
+  const rows = await resolvePlayable([], [normalizeTrack(raw)], "Fixture Song", { lookup: async () => { throw new Error("offline"); } });
+  assert.deepEqual(rows, []);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(resolvePlayable([], [normalizeTrack(raw)], "Fixture Song", { signal: controller.signal, lookup: async () => [] }), { name: "AbortError" });
 });
 
 test("simultaneous and repeated searches use one request and preserve saved device data", async () => {

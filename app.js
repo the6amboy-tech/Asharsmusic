@@ -92,8 +92,6 @@ const el = {
   backHome: $("back-home"),
   backHome2: $("back-home-2"),
   results: $("results"),
-  catalogResults: $("catalog-results"),
-  catalogTracks: $("catalog-tracks"),
   trendingRow: $("trending-row"),
   teluguRow: $("telugu-row"),
   hindiRow: $("hindi-row"),
@@ -843,7 +841,6 @@ async function runMood(dataQ, label) {
 function showView(name) {
   searchRequestSeq++; // A completed request must not overwrite a newer view.
   catalogController?.abort();
-  if (el.catalogResults) el.catalogResults.hidden = true;
   el.viewHome.hidden = name !== "home";
   el.viewList.hidden = name !== "list";
   el.viewQueue.hidden = name !== "queue";
@@ -943,41 +940,7 @@ function coverImg(song, cls) {
   return img;
 }
 
-function renderCatalogResults(catalog, songs) {
-  if (!el.catalogResults || !el.catalogTracks) return;
-  const missing = catalog.filter((track) => !songs.some((song) => window.AsharasCatalog.sameRecording(track, song))).slice(0, 8);
-  el.catalogTracks.replaceChildren();
-  el.catalogResults.hidden = !missing.length;
-  if (!missing.length) return;
-  // Keep a missing original above in-app alternatives. When the best catalog
-  // match is already playable, put additional catalog matches below the player list.
-  const bestAvailable = catalog[0] && songs.some((song) => window.AsharasCatalog.sameRecording(catalog[0], song));
-  if (bestAvailable) el.results.after(el.catalogResults);
-  else el.results.before(el.catalogResults);
-  for (const track of missing) {
-    const row = document.createElement("li");
-    row.className = "catalog-track";
-    const copy = document.createElement("div");
-    copy.className = "catalog-track-copy";
-    const title = document.createElement("strong");
-    title.textContent = track.title;
-    const by = document.createElement("span");
-    by.textContent = track.album ? `${track.artist} · ${track.album}` : track.artist;
-    copy.append(title, by);
-    const link = document.createElement("a");
-    link.className = "catalog-link";
-    link.href = track.catalogUrl;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.textContent = "Open in Apple Music ↗";
-    link.setAttribute("aria-label", `Open ${track.title} by ${track.artist} in Apple Music (new tab)`);
-    row.append(copy, link);
-    el.catalogTracks.appendChild(row);
-  }
-}
-
-function renderList(songs, title, { keepCatalog = false } = {}) {
-  if (!keepCatalog && el.catalogResults) el.catalogResults.hidden = true;
+function renderList(songs, title) {
   listSongs = songs;
   el.listTitle.textContent = title;
   if (el.contentTitle) el.contentTitle.textContent = title;
@@ -1606,55 +1569,38 @@ async function runSearch(query, title, fallbackQuery, options = {}) {
   showView("list");
   const seq = ++searchRequestSeq;
   catalogController = new AbortController();
-  let catalog = [], songs = [], finished = false, failed = false;
-  const refreshCatalog = () => {
-    if (seq !== searchRequestSeq) return;
-    if (finished && songs.length && !failed) {
-      songs = window.AsharasCatalog.rankPlayable(songs, catalog, query, options);
-      renderList(songs, title, { keepCatalog: true });
-    }
-    renderCatalogResults(catalog, songs);
-    if (finished && !failed && !songs.length && catalog.length) {
-      el.results.querySelector(".empty-note").textContent = "Catalog matches open on Apple Music. No matching recording is available in the Asharas player.";
-    }
-  };
-  if (!options.discovery && !options.language) {
-    catalogAPI.search(query, { mode: options.mode || "song", signal: catalogController.signal })
-      .then((matches) => { catalog = matches; refreshCatalog(); }).catch(() => {});
-  }
+  const signal = catalogController.signal;
+  const catalogRequest = !options.discovery && !options.language
+    ? catalogAPI.search(query, { mode: options.mode || "song", signal }).catch(() => [])
+    : Promise.resolve([]);
   el.results.innerHTML = '<div class="spinner"></div>';
   try {
     const lookup = (text) => options.discovery ? searchSongs(text) : findSearchSongs(text, options);
-    songs = await lookup(query);
+    let songs = await lookup(query);
     if (!songs.length && fallbackQuery && fallbackQuery !== query) {
       songs = await lookup(fallbackQuery);
     }
     if (seq !== searchRequestSeq) return [];
     if (options.discovery) songs = diversifySongs(songs);
-    else songs = window.AsharasCatalog.rankPlayable(songs, catalog, query, options);
+    else {
+      const catalog = await catalogRequest;
+      if (seq !== searchRequestSeq) return [];
+      songs = await window.AsharasCatalog.resolvePlayable(songs, catalog, query, {
+        ...options, signal, lookup: (text) => searchSongs(text, 25),
+      });
+      if (seq !== searchRequestSeq) return [];
+    }
     lastQuery = query;
-    finished = true;
     if (!songs.length) {
       el.results.innerHTML = "";
-      renderList([], title, { keepCatalog: true });
-      el.results.querySelector(".empty-note").textContent = "No matching songs in the current catalog. Try adding the artist’s name.";
-      const apple = document.createElement("a");
-      apple.className = "pill-btn ghost";
-      apple.href = `https://music.apple.com/in/search?term=${encodeURIComponent(query)}`;
-      apple.target = "_blank";
-      apple.rel = "noopener noreferrer";
-      apple.textContent = "Search Apple Music ↗";
-      el.results.querySelector(".empty-note").append(" ", apple);
-      refreshCatalog();
+      renderList([], title);
+      el.results.querySelector(".empty-note").textContent = "This recording isn’t available in Asharas’s music catalog. Try another song or artist.";
       return songs;
     }
-    renderList(songs, title, { keepCatalog: true });
-    renderCatalogResults(catalog, songs);
+    renderList(songs, title);
     return songs;
   } catch (err) {
     if (seq !== searchRequestSeq) return [];
-    failed = true;
-    finished = true;
     console.error(err);
     el.results.innerHTML = "";
     const note = document.createElement("p");
@@ -1666,7 +1612,6 @@ async function runSearch(query, title, fallbackQuery, options = {}) {
     retry.addEventListener("click", () => runSearch(query, title, fallbackQuery, options));
     note.appendChild(retry);
     el.results.appendChild(note);
-    renderCatalogResults(catalog, []);
     return [];
   }
 }
@@ -2743,8 +2688,8 @@ else loadAllLangSections();
 
   const q = params.get("q");
   if (!q) return;
-  const songs = await runSearch(q, `Shared · "${q}"`);
   const id = params.get("song");
+  const songs = await runSearch(q, `Shared · "${q}"`, undefined, { songId: id });
   const i = songs.findIndex((s) => s.id === id);
   if (i !== -1) { queue = songs; playIndex(i); }
 })();

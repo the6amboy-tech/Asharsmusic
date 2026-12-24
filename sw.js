@@ -1,8 +1,8 @@
 /* Asharas service worker — offline app shell + safe pass-through.
    Bump CACHE to invalidate old shells on deploy. */
-const CACHE = "asharas-v29";
+const CACHE = "asharas-v30";
 const SHELL = [
-  "./", "./index.html", "./style.css?v=29", "./apple-player.css?v=29", "./listening-stats.js?v=1", "./music-api.js?v=2", "./search-engine.js?v=2", "./catalog-search.js?v=1", "./app.js?v=29", "./motion.js?v=29", "./manifest.webmanifest?v=29",
+  "./", "./index.html", "./style.css?v=30", "./apple-player.css?v=30", "./listening-stats.js?v=1", "./music-api.js?v=2", "./search-engine.js?v=2", "./catalog-search.js?v=2", "./app.js?v=30", "./motion.js?v=30", "./manifest.webmanifest?v=30",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-maskable-512.png",
   "./icons/apple-touch-icon.png", "./og-image.png", "./favicon.ico", "./favicon.svg", "./favicon-48.png", "./favicon-64.png", "./favicon-32.png",
   "./assets/logos/asharas-mark.svg",

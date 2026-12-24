@@ -6,22 +6,21 @@ const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const runSearchCode = source.slice(source.indexOf("async function runSearch("), source.indexOf("// Trending —"));
 function setup(lookup, catalogLookup = async () => []) {
   const rendered = [];
-  const catalogRendered = [];
+  const created = [];
   const note = { textContent: "", children: [], append(...children) { this.children.push(...children); } };
   const context = vm.createContext({
     el: { listTitle: {}, results: { innerHTML: "", querySelector: () => note, appendChild: () => {} } },
     showView: () => {}, findSearchSongs: lookup, searchSongs: lookup,
     diversifySongs: (songs) => songs,
     renderList: (songs, title) => rendered.push({ songs, title }),
-    document: { createElement: (tag) => ({ tag, addEventListener: () => {}, appendChild: () => {} }) },
+    document: { createElement: (tag) => { const element = { tag, addEventListener: () => {}, appendChild: () => {} }; created.push(element); return element; } },
     console: { error: () => {} },
     AbortController,
     catalogAPI: { search: catalogLookup },
-    window: { AsharasCatalog: { rankPlayable: (songs) => songs } },
-    renderCatalogResults: (catalog, songs) => catalogRendered.push({ catalog, songs }),
+    window: { AsharasCatalog: { resolvePlayable: async (songs) => songs } },
   });
   vm.runInContext(`let searchRequestSeq = 0, lastQuery = "", catalogController = null; ${runSearchCode}`, context);
-  return { run: context.runSearch, rendered, catalogRendered, note };
+  return { run: context.runSearch, rendered, created, note };
 }
 function deferred() {
   let resolve, reject;
@@ -48,13 +47,12 @@ test("a late earlier error cannot replace a successful newer result", async () =
   assert.equal(app.rendered.length, 1);
   assert.equal(app.rendered[0].title, "New search");
 });
-test("missing catalog matches offer an encoded official music search", async () => {
+test("unavailable recordings stay inside Asharas with no external handoff", async () => {
   const app = setup(async () => []);
   await app.run("Missing Song & Artist", "Results");
   assert.equal(app.rendered[0].songs.length, 0);
-  const link = app.note.children.find((child) => child?.tag === "a");
-  assert.equal(link.href, "https://music.apple.com/in/search?term=Missing%20Song%20%26%20Artist");
-  assert.equal(link.rel, "noopener noreferrer");
+  assert.match(app.note.textContent, /isn’t available in Asharas/);
+  assert.equal(app.created.filter((element) => element.tag === "a").length, 0);
 });
 
 test("catalog lookup failure does not hide existing playable results", async () => {
@@ -64,19 +62,21 @@ test("catalog lookup failure does not hide existing playable results", async () 
   assert.equal(app.rendered[0].songs[0].id, "playable");
 });
 
-test("catalog matches still appear when the player catalog fails", async () => {
+test("a player API failure cannot turn external metadata into a playable song", async () => {
   const app = setup(async () => { throw new Error("offline"); }, async () => [{ id: "apple:1", title: "Original" }]);
-  await app.run("Original", "Results");
-  assert.ok(app.catalogRendered.some((entry) => entry.catalog[0]?.id === "apple:1"));
+  const songs = await app.run("Original", "Results");
+  assert.equal(songs.length, 0);
+  assert.equal(app.rendered.length, 0);
+  assert.equal(app.created.filter((element) => element.tag === "a").length, 0);
 });
 
 test("late catalog results cannot replace a newer search", async () => {
   const old = deferred();
   const app = setup(async () => [], (query) => query === "old" ? old.promise : Promise.resolve([{ id: "apple:new" }]));
-  await app.run("old", "Old");
+  const pending = app.run("old", "Old");
   await app.run("new", "New");
-  const count = app.catalogRendered.length;
+  const count = app.rendered.length;
   old.resolve([{ id: "apple:old" }]);
-  await old.promise;
-  assert.equal(app.catalogRendered.length, count);
+  await pending;
+  assert.equal(app.rendered.length, count);
 });

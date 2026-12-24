@@ -64,7 +64,7 @@ python3 -m http.server 8000
 | `app.js` | API calls, views, queue/shuffle/repeat, favorites, playlists |
 | `music-api.js` | API endpoint failover, response validation, timeouts, and retries |
 | `search-engine.js` | Unicode-aware title/artist matching, relevance ranking, and recording deduplication |
-| `catalog-search.js` | Public Apple catalog metadata, request pacing, cache, and recording matching |
+| `catalog-search.js` | Background metadata checks, request pacing, cache, and matching existing player recordings |
 | `.github/workflows/deploy-pages.yml` | Auto-deploy to GitHub Pages on push |
 
 ## API availability and safe updates
@@ -96,18 +96,29 @@ Late responses cannot overwrite a newer query or library view.
 
 Song and artist searches also query Apple's public iTunes Search API, using the
 India storefront. This search does not require a Spotify/Apple login, API key,
-or Spotify Business approval. Catalog metadata helps find originals missing
-from the player catalog. Matching in-app recordings are ranked using title,
+or Spotify Business approval. Catalog metadata helps identify the requested
+recording. Matching in-app recordings are ranked using title,
 credited artists, version, and duration. A title-plus-artist query cannot match
 a different artist solely because a compilation album mentions the requested
 artist. Explicit language filters continue to use the player catalog, which
 provides track-language metadata.
 
-Catalog-only results are text metadata with official Apple Music links; they
-never enter the player queue, favorites, playlists, listening history or song
-cache. Audio previews and Apple artwork are neither used nor stored. The API
-is a search source, not a source of full-song streams. Existing playable songs
-and their saved IDs remain unchanged.
+Every displayed search result is an existing player-catalog recording with a
+stream URL and the normal Asharas play controls. There are no Apple Music
+cards, outbound music links, or preview substitutes. For a specific title or
+title-plus-artist search, the original recording is matched by title, artist,
+version and duration. If the broad player search misses it, at most two
+targeted metadata searches are made against the same existing JioSaavn API.
+If that API still has no matching recording, Asharas displays an unavailable
+message. Metadata never creates a stream or claims a missing original is
+playable. Artist and album browsing keep their wider set of results, and
+existing song-share IDs remain supported.
+
+Catalog-only metadata never enters the player queue, favorites, playlists or
+listening history. Audio previews, Apple artwork and outbound music URLs are
+not used. Existing saved song IDs and streams remain unchanged; no playlist
+or storage migration is performed. Availability of full songs still depends
+on the connected music provider's catalog and stream access.
 
 Catalog calls run only on submitted searches, never on every keystroke or home
 load. They are serialized at least 3.2 seconds apart, cached for 24 hours, and

@@ -1,22 +1,5 @@
 /* Asharas — adaptive Apple Music-inspired midnight glass interface */
 
-.catalog-results { margin: 0 0 1.5rem; padding: 1.1rem; border: var(--glass-border); border-radius: 16px; background: var(--glass-bg); }
-.results + .catalog-results { margin-top: 1.5rem; }
-.catalog-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .75rem; }
-.catalog-heading h3 { font-size: 1rem; letter-spacing: -.02em; }
-.catalog-heading > span, .catalog-note { color: var(--text-dim); font-size: .78rem; }
-.catalog-note { margin: .45rem 0 .8rem; line-height: 1.5; }
-.catalog-tracks { list-style: none; margin: 0; padding: 0; }
-.catalog-track { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .85rem 0; border-top: var(--glass-border); }
-.catalog-track-copy { min-width: 0; display: grid; gap: .2rem; }
-.catalog-track-copy strong { font-size: .9rem; overflow-wrap: anywhere; }
-.catalog-track-copy span { color: var(--text-dim); font-size: .78rem; overflow-wrap: anywhere; }
-.catalog-link { color: var(--accent); text-decoration: none; font-size: .78rem; font-weight: 600; flex-shrink: 0; min-height: 44px; display: inline-flex; align-items: center; }
-.catalog-link:hover { text-decoration: underline; }
-@media (max-width: 600px) {
-  .catalog-results { padding: .9rem; }
-  .catalog-track { align-items: flex-start; flex-direction: column; gap: .25rem; }
-}
 
 /* Layout is theme-independent. Keeping these tokens on the shared root makes
    Light and Dark use exactly the same sidebar, player, and control geometry. */

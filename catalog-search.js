@@ -9,15 +9,11 @@
 
   function normalizeTrack(track) {
     if (!track || track.kind !== "song" || !Number.isSafeInteger(track.trackId) || track.trackId <= 0 || !track.trackName || !track.artistName) return null;
-    let url;
-    try { url = new URL(track.trackViewUrl); } catch { return null; }
-    if (url.protocol !== "https:" || !["music.apple.com", "itunes.apple.com"].includes(url.hostname)) return null;
     // Catalog data never becomes player audio or a saved playlist entry.
-    // Do not retain preview URLs, artwork or any media payloads.
+    // Do not retain outbound links, preview URLs, artwork or media payloads.
     return {
       id: `apple:${track.trackId}`, title: String(track.trackName), artist: String(track.artistName),
       album: String(track.collectionName || ""), duration: Math.round((Number(track.trackTimeMillis) || 0) / 1000),
-      catalogUrl: url.href,
     };
   }
 
@@ -45,7 +41,7 @@
   }
 
   function rankPlayable(songs, catalog, query, options = {}) {
-    const requestedArtist = artistIntent(catalog, query);
+    const requestedArtist = options.songId ? "" : artistIntent(catalog, query);
     const candidates = requestedArtist ? songs.filter((song) => engine.artistMatch(requestedArtist, song.artist) >= 0.99) : songs;
     return engine.rankSongs(candidates, query, options).map((song, index) => {
       const match = catalog.findIndex((track) => sameRecording(track, song));
@@ -58,6 +54,37 @@
     const requestedArtist = artistIntent(rows, query);
     const candidates = requestedArtist ? rows.filter((row) => engine.artistMatch(requestedArtist, row.artist) >= 0.99) : rows;
     return engine.rankSongs(candidates, query, { ...options, scoreAdjustment: (row) => 60 / (1 + order.get(row.id)) });
+  }
+
+  function targetRecording(catalog, query, options = {}) {
+    if (!catalog.length || options.mode === "artist" || options.language || options.songId) return null;
+    const first = catalog[0];
+    const compact = (value) => engine.normalize(value).replace(/\s/g, "");
+    return (compact(engine.titleKey(first.title)) === compact(query) || artistIntent([first], query)) ? first : null;
+  }
+
+  async function resolvePlayable(songs, catalog, query, { lookup, signal, ...options } = {}) {
+    const ranked = rankPlayable(songs.filter((song) => song.streamUrl), catalog, query, options);
+    const target = targetRecording(catalog, query, options);
+    if (!target) return ranked;
+    const matching = ranked.filter((song) => sameRecording(target, song));
+    if (matching.length || !lookup) return matching;
+    if (signal?.aborted) throw abortError();
+    const title = engine.titleKey(target.title);
+    const attempted = new Set([engine.normalize(query)]);
+    const queries = [`${title} ${target.artist}`, title].filter((text) => {
+      const key = engine.normalize(text);
+      if (attempted.has(key)) return false;
+      attempted.add(key);
+      return true;
+    });
+    // Search only the existing player catalog. Never synthesize an audio URL
+    // or turn an external metadata entry into a playable song.
+    const replies = await Promise.allSettled(queries.map((text) => lookup(text)));
+    if (signal?.aborted) throw abortError();
+    const candidates = replies.flatMap((reply) => reply.status === "fulfilled" && Array.isArray(reply.value) ? reply.value : [])
+      .filter((song) => song.streamUrl && sameRecording(target, song));
+    return rankPlayable(candidates, catalog, query, options);
   }
 
   function pause(ms, signal) {
@@ -152,5 +179,5 @@
     return { search };
   }
 
-  return { createClient, normalizeTrack, sameRecording, rankPlayable, rankCatalog };
+  return { createClient, normalizeTrack, sameRecording, rankPlayable, rankCatalog, targetRecording, resolvePlayable };
 });

@@ -1,5 +1,5 @@
 /* ============ Asharas music player ============ */
-const API_BASE = "https://jiosaavn-api-one-rho.vercel.app";
+const musicAPI = window.AsharasMusicAPI.createClient();
 
 const prefersReducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -626,30 +626,7 @@ function apiCachePrune() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// Up to 3 attempts with backoff+jitter; retries only on network errors,
-// 429 (rate limited) and 5xx. 12s timeout per attempt.
-async function fetchWithRetry(url) {
-  const delays = [0, 700, 2100];
-  let lastErr;
-  for (const base of delays) {
-    if (base) await sleep(base + Math.random() * 300);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 12000);
-    try {
-      const res = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(timer);
-      if (res.ok) return res.json();
-      lastErr = new Error(`API responded with ${res.status}`);
-      if (res.status !== 429 && res.status < 500) throw lastErr;
-    } catch (e) {
-      clearTimeout(timer);
-      if (e === lastErr) throw e; // non-retryable 4xx
-      lastErr = e;
-    }
-  }
-  throw lastErr;
-}
+const fetchWithRetry = (path) => musicAPI.fetchJSON(path);
 
 async function searchSongs(query, limit = 25, ttl = API_TTL) {
   const key = `${limit}:${query.trim().toLowerCase()}`;
@@ -660,7 +637,7 @@ async function searchSongs(query, limit = 25, ttl = API_TTL) {
   const p = (async () => {
     await apiSlot();
     try {
-      const url = `${API_BASE}/api/search/songs?query=${encodeURIComponent(query)}&limit=${limit}`;
+      const url = `/api/search/songs?query=${encodeURIComponent(query)}&limit=${limit}`;
       const json = await fetchWithRetry(url);
       const results = json.data?.results || json.results || [];
       const songs = results.map(normalizeSong).filter((s) => s.streamUrl);
@@ -687,7 +664,7 @@ async function artistProfile(name) {
   const request = (async () => {
     await apiSlot();
     try {
-      const url = `${API_BASE}/api/search/artists?query=${encodeURIComponent(name)}&limit=5`;
+      const url = `/api/search/artists?query=${encodeURIComponent(name)}&limit=5`;
       const json = await fetchWithRetry(url);
       const results = json.data?.results || json.results || [];
       const exact = results.find((artist) =>
@@ -744,7 +721,7 @@ async function searchPlaylistId(query) {
   if (cached && Date.now() - cached.ts < API_TTL_LONG) return cached.data;
   await apiSlot();
   try {
-    const json = await fetchWithRetry(`${API_BASE}/api/search/playlists?query=${encodeURIComponent(query)}&limit=5`);
+    const json = await fetchWithRetry(`/api/search/playlists?query=${encodeURIComponent(query)}&limit=5`);
     const results = json.data?.results || json.results || [];
     const id = results[0]?.id || null;
     if (id) apiCacheSet(key, id);
@@ -758,7 +735,7 @@ async function playlistSongs(id) {
   if (cached && Date.now() - cached.ts < API_TTL_LONG) return cached.data;
   await apiSlot();
   try {
-    const json = await fetchWithRetry(`${API_BASE}/api/playlists?id=${encodeURIComponent(id)}&limit=40`);
+    const json = await fetchWithRetry(`/api/playlists?id=${encodeURIComponent(id)}&limit=40`);
     const raw = json.data?.songs || json.data?.list || json.songs || [];
     const songs = raw.map(normalizeSong).filter((s) => s.streamUrl);
     if (songs.length) apiCacheSet(key, songs);

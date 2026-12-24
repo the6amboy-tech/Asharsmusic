@@ -6,7 +6,7 @@
 
 A responsive, Apple Music-inspired web player with a midnight glass
 interface, immersive lyrics, and touch-first motion, powered by a custom
-[JioSaavn API](https://jiosaavn-api-one-rho.vercel.app). No ads, no logins.
+[JioSaavn API](https://saavn.sumit.co). No ads, no logins.
 
 **Live:** https://www.asharas.in
 
@@ -62,4 +62,22 @@ python3 -m http.server 8000
 | `style.css` | Base components and motion primitives |
 | `apple-player.css` | Adaptive midnight-glass desktop/mobile presentation layer |
 | `app.js` | API calls, views, queue/shuffle/repeat, favorites, playlists |
+| `music-api.js` | API endpoint failover, response validation, timeouts, and retries |
 | `.github/workflows/deploy-pages.yml` | Auto-deploy to GitHub Pages on push |
+
+## API availability and safe updates
+
+The primary API is `https://saavn.sumit.co`, the public endpoint listed by the
+upstream API project. The original Vercel deployment is retained as a fallback
+if it is re-enabled. These are external services, so availability is not
+guaranteed. The client retries temporary errors and skips disabled deployments
+for ten minutes. Existing search caches remain available during an outage.
+
+Favorites, playlists, history, listening statistics, and settings stay in their
+existing localStorage keys on `https://www.asharas.in`. Do not change the domain,
+manifest identity, Android package/signing identity, or clear browser storage
+when releasing an API fix. Users only need to reopen their installed app; they
+should not uninstall it or clear its data. Service worker updates replace only
+versioned Asharas app-shell caches and wait for playback to pause before reload.
+
+Run regression checks with `node --test tests/*.test.mjs`.
